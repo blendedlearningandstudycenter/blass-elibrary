@@ -1,10 +1,8 @@
-// lib/firebase.ts
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
-import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage"
+import { initializeApp, getApps, getApp } from 'firebase/app'
+import { getAuth } from 'firebase/auth'
+import { getFirestore } from 'firebase/firestore'
+import { getStorage } from 'firebase/storage'
 
-// TODO: Replace the following with your app's Firebase project configuration
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
@@ -12,11 +10,12 @@ const firebaseConfig = {
   storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
-}; 
-// Remove this commented config to avoid confusion. Use only the correct .env value for storageBucket.
-
-
-const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
-export const auth = getAuth(app);
-export const db = getFirestore(app);
-export const storage = getStorage(app)
+}
+// Fail closed until the existing project configuration and permissions are verified.
+export const firebaseConfigured = Object.values(firebaseConfig).every(Boolean)
+const app = typeof window !== 'undefined' && firebaseConfigured
+  ? (getApps().length ? getApp() : initializeApp(firebaseConfig))
+  : undefined
+export const auth = app ? getAuth(app) : undefined as unknown as ReturnType<typeof getAuth>
+export const db = app ? getFirestore(app) : undefined as unknown as ReturnType<typeof getFirestore>
+export const storage = app ? getStorage(app) : undefined as unknown as ReturnType<typeof getStorage>
