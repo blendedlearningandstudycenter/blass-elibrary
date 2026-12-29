@@ -1,0 +1,49 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function staff() { return signedIn() && (request.auth.token.libraryRole == 'admin' || request.auth.token.libraryRole == 'reviewer'); }
+    function contributor() { return signedIn() && (request.auth.token.libraryRole == 'contributor' || staff()); }
+    function admin() { return signedIn() && request.auth.token.libraryRole == 'admin'; }
+    function owner(uid) { return signedIn() && request.auth.uid == uid; }
+    function validDraft(d) {
+      return d.keys().hasAll(['title','creator','sourceUrl','license','language','gradeBand','status','ownerUid'])
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 200
+        && d.creator is string && d.creator.size() <= 200
+        && d.sourceUrl is string && d.sourceUrl.size() <= 2048
+        && d.sourceUrl.matches('https://.*')
+        && d.license is string && d.license.size() > 0 && d.license.size() <= 500
+        && d.language is string && d.language.size() <= 100
+        && d.gradeBand in ['K-5','6-8','9-12','College prep','Workforce']
+        && d.status == 'draft' && d.ownerUid == request.auth.uid;
+    }
+    // New review queue is separate from existing books; this avoids a destructive migration.
+    match /librarySubmissions/{id} {
+      allow read: if staff() || (signedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if contributor() && validDraft(request.resource.data)
+        && request.resource.data.keys().hasOnly(['title','creator','sourceUrl','license','language','gradeBand','status','ownerUid','description','createdAt']);
+      allow update: if contributor() && resource.data.ownerUid == request.auth.uid
+        && resource.data.status == 'draft'
+        && validDraft(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','creator','sourceUrl','license','language','gradeBand','description']);
+      // Staff publication must be handled by a verified server workflow with an audit trail.
+      allow delete: if false;
+    }
+    match /libraryPublished/{id} {
+      // Only public metadata is ever stored in this collection. No restricted file URLs or student data.
+      allow read: if resource.data.status == 'published';
+      allow write: if false;
+    }
+    match /libraryReadingLists/{uid}/items/{id} {
+      allow read, delete: if owner(uid);
+      allow create, update: if owner(uid)
+        && request.resource.data.keys().hasOnly(['resourceId','savedAt'])
+        && request.resource.data.resourceId == id
+        && request.resource.data.savedAt == request.time;
+    }
+    // Legacy books are read-only to administrators in the recovery design.
+    match /books/{id} { allow read: if admin(); allow write: if false; }
+    match /users/{uid} { allow read: if owner(uid) || admin(); allow write: if false; }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
