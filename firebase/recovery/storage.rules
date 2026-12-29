@@ -1,0 +1,18 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Proposed private intake path. Files remain inaccessible by direct public link.
+    // Do not deploy before verifying existing legacy storage, backups and licensed access.
+    function staff() { return request.auth != null && (request.auth.token.libraryRole == 'admin' || request.auth.token.libraryRole == 'reviewer'); }
+    function canSubmit(uid) {
+      return request.auth != null && request.auth.uid == uid && request.auth.token.libraryRole == 'contributor';
+    }
+    match /library-intake/{uid}/{submissionId}/{fileName} {
+      allow read: if staff() || canSubmit(uid);
+      allow create: if canSubmit(uid) && request.resource.size < 20 * 1024 * 1024
+        && request.resource.contentType in ['application/pdf','application/epub+zip','image/jpeg','image/png'];
+      allow update, delete: if false;
+    }
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}
