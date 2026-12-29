@@ -2,8 +2,8 @@ import type { Metadata } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'BLASS College E-Library | BLSC',
-  description: 'Discover learning resources for K–12, college preparation and workforce development.',
+  title: 'BLSC Global Digital Library & Learning Resource Center',
+  description: 'Global digital reading, curriculum, independent research, college preparation and workforce learning for BLASS College and participating educators.',
 }
 
 export default function RootLayout({
