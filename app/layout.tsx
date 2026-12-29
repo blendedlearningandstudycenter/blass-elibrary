@@ -2,9 +2,8 @@ import type { Metadata } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'v0 App',
-  description: 'Created with v0',
-  generator: 'v0.dev',
+  title: 'BLASS College E-Library | BLSC',
+  description: 'Discover learning resources for K–12, college preparation and workforce development.',
 }
 
 export default function RootLayout({
