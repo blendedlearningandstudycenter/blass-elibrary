@@ -40,6 +40,14 @@ async function member(token?:string):Promise<Member|null> {
 const slug=z.string().regex(/^[a-z0-9][a-z0-9_-]{0,79}$/)
 const resource=z.object({id:slug,title:z.string().min(1).max(240),provider:z.string().min(1).max(180),category:z.string().min(1).max(100),level:z.array(z.enum(["Elementary","Middle school","High school","College prep","Workforce"])).min(1).max(5),format:z.string().min(1).max(100),description:z.string().min(1).max(2000),url:z.string().url().max(2048).refine(s=>s.startsWith("https://")),language:z.string().min(1).max(100),rights_note:z.string().min(15).max(2000),curriculum_note:z.string().max(500),accessibility_note:z.string().max(500),status:z.enum(["draft","published","retired"])})
 const fields="id,title,provider,category,level,format,description,url,language,rights_note,curriculum_note,accessibility_note,status"
+const workspaceFields="id,kind,title,source,body,minutes,status,created_at"
+const workspaceItem=z.object({kind:z.enum(["reading","research","assignment","acquisition"]),title:z.string().trim().min(1).max(240),source:z.string().max(2048),body:z.string().max(6000),minutes:z.number().int().min(0).max(600)})
+const workspaceRequest=z.discriminatedUnion("operation",[
+ z.object({operation:z.literal("create"),item:workspaceItem}),
+ z.object({operation:z.literal("remove"),id:z.string().uuid()}),
+ z.object({operation:z.literal("stage"),id:z.string().uuid(),status:z.enum(["proposed","researching","quote_requested","review","deferred"])}),
+ z.object({operation:z.literal("goal"),weekly_sessions:z.number().int().min(1).max(20)})
+])
 const documentFields="id,title,rights_note,status,created_at"
 type Context={params:Promise<{action:string}>}
 export async function GET(req:NextRequest,{params}:Context) {
@@ -50,6 +58,14 @@ export async function GET(req:NextRequest,{params}:Context) {
   try{
     if(action==="session")return ok(memberView(m))
     if(needsMfa(m))return error("Verify your authenticator code first",403)
+    if(action==="workspace"){
+      if(m.aal!=="aal2")return error("Verify your authenticator to open the secure cloud workspace",403)
+      const [items,goals]=await Promise.all([
+        json("/rest/v1/library_workspace_items?select="+workspaceFields+"&user_id=eq."+m.id+"&order=created_at.desc&limit=500",m.token),
+        json("/rest/v1/library_workspace_goals?select=weekly_sessions&user_id=eq."+m.id,m.token)
+      ])
+      return ok({items,weekly_sessions:goals[0]?.weekly_sessions??3,limit:500})
+    }
     if(action==="resources")return ok({resources:await json("/rest/v1/library_resources?select="+fields+"&order=title.asc",m.token)})
     if(action==="saved")return ok({saved:await json("/rest/v1/library_reading_lists?select=resource_id&user_id=eq."+m.id,m.token)})
     if(action==="documents"&&m.role==="librarian")return ok({documents:await json("/rest/v1/library_documents?select="+documentFields+"&order=created_at.desc",m.token)})
@@ -111,6 +127,35 @@ export async function POST(req:NextRequest,{params}:Context){
       return sessionCookie(upgraded,Number(verified.expires_in))
     }
     if(needsMfa(m))return error("Verify your authenticator code first",403)
+    if(action==="workspace"){
+      if(m.aal!=="aal2")return error("Verify your authenticator to open the secure cloud workspace",403)
+      const body=workspaceRequest.parse(await req.json())
+      if(body.operation==="create"){
+        const item=body.item
+        if(item.kind==="assignment"&&m.role==="learner"||item.kind==="acquisition"&&m.role!=="librarian")return error("Not authorized",403)
+        const activity=item.kind==="reading"||item.kind==="research"
+        if(activity&&item.minutes<1||!activity&&item.minutes!==0)return error("Check activity duration",400)
+        const status=activity?"recorded":item.kind==="assignment"?"draft":"proposed"
+        const rows=await json("/rest/v1/library_workspace_items?select="+workspaceFields,m.token,{...jsonBody({...item,user_id:m.id,status}),headers:{"Content-Type":"application/json","Prefer":"return=representation"}})
+        if(rows.length!==1)return error("Unable to save entry",503)
+        return ok({item:rows[0]},201)
+      }
+      if(body.operation==="goal"){
+        const rows=await json("/rest/v1/library_workspace_goals?on_conflict=user_id",m.token,{...jsonBody({user_id:m.id,weekly_sessions:body.weekly_sessions}),headers:{"Content-Type":"application/json","Prefer":"resolution=merge-duplicates,return=representation"}})
+        if(rows.length!==1)return error("Goal could not be saved",503)
+        return ok({weekly_sessions:rows[0].weekly_sessions})
+      }
+      const filter="?id=eq."+body.id+"&user_id=eq."+m.id
+      if(body.operation==="stage"){
+        if(m.role!=="librarian")return error("Not authorized",403)
+        const rows=await json("/rest/v1/library_workspace_items"+filter+"&kind=eq.acquisition",m.token,{...jsonBody({status:body.status},"PATCH"),headers:{"Content-Type":"application/json","Prefer":"return=representation"}})
+        if(rows.length!==1)return error("Acquisition not found",404)
+        return ok({updated:true})
+      }
+      const rows=await json("/rest/v1/library_workspace_items"+filter,m.token,{method:"DELETE",headers:{"Prefer":"return=representation"}})
+      if(rows.length!==1)return error("Entry not found",404)
+      return ok({removed:true})
+    }
     if(action==="saved"){
       const body=z.object({resource_id:slug,saved:z.boolean()}).parse(await req.json())
       if(body.saved){const r=await upstream("/rest/v1/library_reading_lists?on_conflict=user_id,resource_id",m.token,{...jsonBody({user_id:m.id,resource_id:body.resource_id}),headers:{"Content-Type":"application/json","Prefer":"resolution=ignore-duplicates,return=minimal"}});if(!r.ok)throw Error("Unavailable")}
