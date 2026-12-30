@@ -1,5 +1,6 @@
 "use client"
 import {useEffect,useState,type FormEvent} from "react"
+import {classroomShareUrl,resourceBundleUrl} from "@/lib/classroom-share"
 import Link from "next/link"
 type Kind="reading"|"research"|"assignment"|"acquisition"
 type Item={id:string;kind:Kind;title:string;source:string;body:string;minutes:number;status:string;created_at:string}
@@ -14,6 +15,7 @@ async function workspace(data?:unknown){
  const r=await fetch("/api/library/workspace",data===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})
  const v=await r.json();if(!r.ok)throw Error(v.error||"Workspace unavailable");return v
 }
+function draftResourceIds(item:Item,resources:Resource[]){const lines=item.body.split("\n");return resources.filter(r=>r.status==="published"&&lines.includes(r.title+" — "+r.url)).map(r=>r.id).slice(0,10)}
 function download(name:string,body:string){const u=URL.createObjectURL(new Blob([body],{type:"text/plain;charset=utf-8"}));const a=document.createElement("a");a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)}
 export default function Workspaces({mode,member,resources}:{mode:Mode;member:Member;resources:Resource[]}){
  const [items,setItems]=useState<Item[]>([]),[goal,setGoal]=useState(3),[goalInput,setGoalInput]=useState(3),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[failed,setFailed]=useState(false)
@@ -35,7 +37,7 @@ export default function Workspaces({mode,member,resources}:{mode:Mode;member:Mem
  await run(async()=>{await workspace({operation:"create",item:{kind,title:String(d.get("title")||""),source:String(d.get("source")||""),body,minutes:mode==="learning"?Number(d.get("minutes")):0}});f.reset();setChosen([]);setResourceId("");await reload()},"Saved to your account.")
  }
  const heading=mode==="learning"?"My secure learning dashboard":mode==="teaching"?"Educator workspace":"Licensing and acquisition tracker"
- const description=mode==="learning"?"Log reading and research across devices. Only your own workspace is available to your account.":mode==="teaching"?"Create and save private assignment drafts, choose library resources, and export to your LMS. Drafts are not sent automatically.":"Record proposed acquisitions, rights research and review stages. This does not purchase or license books."
+ const description=mode==="learning"?"Log reading and research across devices. Only your own workspace is available to your account.":mode==="teaching"?"Create and save private assignment drafts, choose library resources, and share published resources to Google Classroom. Drafts remain private until you choose to share.":"Record proposed acquisitions, rights research and review stages. This does not purchase or license books."
  return <section className="space-y-5">
  <div className="rounded-xl bg-[#405523] p-5 text-white"><h2 className="text-2xl font-bold">{heading}</h2><p className="text-sm text-[#f1f0df] mt-2">{description}</p></div>
  {message&&<p role="status" className="bg-white border rounded-lg p-3">{message}</p>}
@@ -55,7 +57,7 @@ export default function Workspaces({mode,member,resources}:{mode:Mode;member:Mem
  <label>{mode==="learning"?"Reflection":mode==="teaching"?"Learning objective, instructions and evidence of learning":"Rights, language, territory, access limits and next step"}<textarea name="body" className={input} rows={5} maxLength={mode==="teaching"?3500:6000} required={mode!=="learning"}/></label>
  {mode==="teaching"&&<div className="border rounded-lg p-3"><label className="font-semibold">Select resources ({chosen.length}/10)<input value={query} onChange={e=>setQuery(e.target.value)} className={input} placeholder="Search available titles"/></label><div className="max-h-52 overflow-y-auto mt-2 grid gap-2">{resources.filter(r=>r.status==="published"&&r.title.toLowerCase().includes(query.toLowerCase())).map(r=><label className="text-sm flex gap-2 items-start" key={r.id}><input type="checkbox" checked={chosen.includes(r.id)} disabled={!chosen.includes(r.id)&&chosen.length>=10} onChange={e=>setChosen(v=>e.target.checked?[...v,r.id]:v.filter(id=>id!==r.id))}/>{r.title}</label>)}</div><p className="text-xs mt-2">Selected links are included in the assignment export. Check rights, learner access and age suitability.</p></div>}
  <button disabled={busy} className={primary}>{busy?"Working…":"Save "+(mode==="learning"?"session":mode==="teaching"?"draft":"acquisition lead")}</button>
- {mode==="teaching"&&<p className="text-sm"><Link className="underline text-[#006579]" href="/educators">Open public resource planner</Link> · Copy or download drafts for Canvas or Google Classroom. No direct LMS connection.</p>}
+ {mode==="teaching"&&<p className="text-sm"><Link className="underline text-[#006579]" href="/educators">Open public resource planner</Link> · Copy draft instructions and share selected resources to Google Classroom. Choose a class and review before posting.</p>}
  </form>
  <div className="space-y-3"><h3 className="font-bold text-xl">{mode==="learning"?"Portfolio history":mode==="teaching"?"Saved assignment drafts":"Acquisition pipeline"}</h3>
  <p className="text-xs">Your own recent records, up to 500 across workspace categories.</p>
@@ -64,8 +66,9 @@ export default function Workspaces({mode,member,resources}:{mode:Mode;member:Mem
  {mode==="learning"&&<p className="text-sm capitalize text-[#006579]">{x.kind} · {x.minutes} minutes</p>}{x.source&&<p className="text-sm mt-2 whitespace-pre-wrap">{x.source}</p>}{x.body&&<p className="mt-2 whitespace-pre-wrap text-sm">{x.body}</p>}
  {mode==="acquisitions"&&<label className="block mt-3 text-sm">Review stage<select disabled={busy} className={input} value={x.status} onChange={e=>run(async()=>{await workspace({operation:"stage",id:x.id,status:e.target.value});await reload()},"Review stage updated.")}>{Object.entries(stages).map(([id,label])=><option value={id} key={id}>{label}</option>)}</select></label>}
  <div className="flex gap-2 flex-wrap mt-4">
- {mode==="teaching"&&<><button className={secondary} onClick={()=>run(async()=>{await navigator.clipboard.writeText([x.title,x.source,x.body].join("\n\n"))},"Assignment copied.")}>Copy for Canvas / LMS</button><button className={secondary} onClick={()=>download("BLSC-assignment.txt",[x.title,x.source,x.body].join("\n\n"))}>Download</button></>}
+ {mode==="teaching"&&<><button className={secondary} onClick={()=>run(async()=>{await navigator.clipboard.writeText([x.title,x.source,x.body,...(draftResourceIds(x,resources).length?[resourceBundleUrl(draftResourceIds(x,resources))]:[])].join("\n\n"))},"Assignment copied.")}>Copy for Google Classroom</button>{draftResourceIds(x,resources).length>0&&<a className={secondary} href={classroomShareUrl(draftResourceIds(x,resources))} target="_blank" rel="noopener noreferrer">Share resources to Classroom</a>}<button className={secondary} onClick={()=>download("BLSC-assignment.txt",[x.title,x.source,x.body].join("\n\n"))}>Download</button></>}
  <button className={secondary} disabled={busy} onClick={()=>{if(confirm("Permanently remove this account record?"))run(async()=>{await workspace({operation:"remove",id:x.id});await reload()},"Record removed.")}}>Remove</button></div></article>)}
  </div></div></>}
  </section>
 }
+
