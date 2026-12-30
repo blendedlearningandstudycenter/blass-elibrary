@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import './globals.css'
+import {BrandHeader,BrandFooter} from '@/components/library-brand'
 
 export const metadata: Metadata = {
   title: 'BLSC Global Digital Library & Learning Resource Center',
@@ -13,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body><BrandHeader/>{children}<BrandFooter/></body>
     </html>
   )
 }
