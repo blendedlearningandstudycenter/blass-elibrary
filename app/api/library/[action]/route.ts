@@ -1,0 +1,120 @@
+import { NextRequest, NextResponse } from "next/server"
+import { z } from "zod"
+import { randomUUID } from "crypto"
+export const dynamic = "force-dynamic"
+const cookieName = "__Host-blsc-library-session"
+const url = process.env.LIBRARY_SUPABASE_URL
+const key = process.env.LIBRARY_SUPABASE_PUBLISHABLE_KEY
+const ok = (data: unknown, status=200) => NextResponse.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}})
+const error = (message:string,status=400) => ok({error:message},status)
+function upstream(path:string,token?:string,init:RequestInit={}) {
+  if(!url||!key) throw Error("Unavailable")
+  const headers=new Headers(init.headers)
+  headers.set("apikey",key)
+  if(token) headers.set("Authorization","Bearer "+token)
+  return fetch(new URL(path,url),{...init,headers,cache:"no-store",redirect:"error"})
+}
+async function json(path:string,token?:string,init:RequestInit={}) {
+  const r=await upstream(path,token,init)
+  if(!r.ok) throw Error("Request not authorized or unavailable")
+  if(r.status===204) return null
+  return r.json()
+}
+const jsonBody=(value:unknown,method="POST"):RequestInit=>({method,headers:{"Content-Type":"application/json","Prefer":"return=minimal"},body:JSON.stringify(value)})
+type Member={id:string;email:string;role:"learner"|"educator"|"librarian";token:string}
+async function member(token?:string):Promise<Member|null> {
+  if(!token)return null
+  try{
+    const user=await json("/auth/v1/user",token)
+    if(!user?.id||!user?.email_confirmed_at)return null
+    const roles=await json("/rest/v1/library_memberships?select=role,enabled&user_id=eq."+encodeURIComponent(user.id),token)
+    if(roles.length!==1||!roles[0].enabled||!["learner","educator","librarian"].includes(roles[0].role))return null
+    return {id:user.id,email:user.email,role:roles[0].role,token}
+  }catch{return null}
+}
+const slug=z.string().regex(/^[a-z0-9][a-z0-9_-]{0,79}$/)
+const resource=z.object({id:slug,title:z.string().min(1).max(240),provider:z.string().min(1).max(180),category:z.string().min(1).max(100),level:z.array(z.enum(["Elementary","Middle school","High school","College prep","Workforce"])).min(1).max(5),format:z.string().min(1).max(100),description:z.string().min(1).max(2000),url:z.string().url().max(2048).refine(s=>s.startsWith("https://")),language:z.string().min(1).max(100),rights_note:z.string().min(15).max(2000),curriculum_note:z.string().max(500),accessibility_note:z.string().max(500),status:z.enum(["draft","published","retired"])})
+const fields="id,title,provider,category,level,format,description,url,language,rights_note,curriculum_note,accessibility_note,status"
+const documentFields="id,title,rights_note,status,created_at"
+type Context={params:Promise<{action:string}>}
+export async function GET(req:NextRequest,{params}:Context) {
+  const {action}=await params
+  if(process.env.LIBRARY_MEMBER_PORTAL!=="enabled")return error("Member pilot not open",503)
+  const m=await member(req.cookies.get(cookieName)?.value)
+  if(!m)return error("Sign in with an approved library account",401)
+  try{
+    if(action==="session")return ok({email:m.email,role:m.role})
+    if(action==="resources")return ok({resources:await json("/rest/v1/library_resources?select="+fields+"&order=title.asc",m.token)})
+    if(action==="saved")return ok({saved:await json("/rest/v1/library_reading_lists?select=resource_id&user_id=eq."+m.id,m.token)})
+    if(action==="documents"&&m.role==="librarian")return ok({documents:await json("/rest/v1/library_documents?select="+documentFields+"&order=created_at.desc",m.token)})
+    if(action==="download"&&m.role==="librarian"){
+      const id=z.string().uuid().parse(req.nextUrl.searchParams.get("id"))
+      const rows=await json("/rest/v1/library_documents?select=storage_path&id=eq."+id,m.token)
+      if(rows.length!==1)return error("File not found",404)
+      const object=await upstream("/storage/v1/object/authenticated/library-private-pdfs/"+rows[0].storage_path,m.token)
+      if(!object.ok)return error("File not available",404)
+      return new NextResponse(object.body,{headers:{"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=library-document.pdf","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"sandbox"}})
+    }
+    return error("Not authorized",403)
+  }catch{return error("Library request unavailable",503)}
+}
+export async function POST(req:NextRequest,{params}:Context){
+  const {action}=await params
+  if(req.headers.get("origin")!==req.nextUrl.origin)return error("Invalid request origin",403)
+  if(process.env.LIBRARY_MEMBER_PORTAL!=="enabled")return error("Member pilot not open",503)
+  try{
+    if(action==="login"){
+      const body=z.object({email:z.string().email().max(254),password:z.string().min(1).max(256)}).parse(await req.json())
+      const login=await upstream("/auth/v1/token?grant_type=password",undefined,jsonBody(body))
+      if(!login.ok)return error("Unable to sign in. Check your approved account.",401)
+      const session=await login.json()
+      const m=await member(session.access_token)
+      if(!m){if(session.access_token)await upstream("/auth/v1/logout",session.access_token,{method:"POST"}).catch(()=>{});return error("Unable to sign in. Check your approved account.",401)}
+      const res=ok({email:m.email,role:m.role})
+      res.cookies.set(cookieName,m.token,{httpOnly:true,secure:true,sameSite:"strict",path:"/",maxAge:Math.min(1800,Number(session.expires_in)||1800)})
+      return res
+    }
+    if(action==="logout"){
+      const token=req.cookies.get(cookieName)?.value
+      if(token)await upstream("/auth/v1/logout",token,{method:"POST"}).catch(()=>{})
+      const res=ok({signedOut:true});res.cookies.set(cookieName,"",{httpOnly:true,secure:true,sameSite:"strict",path:"/",maxAge:0});return res
+    }
+    const m=await member(req.cookies.get(cookieName)?.value)
+    if(!m)return error("Sign in with an approved library account",401)
+    if(action==="saved"){
+      const body=z.object({resource_id:slug,saved:z.boolean()}).parse(await req.json())
+      if(body.saved){const r=await upstream("/rest/v1/library_reading_lists?on_conflict=user_id,resource_id",m.token,{...jsonBody({user_id:m.id,resource_id:body.resource_id}),headers:{"Content-Type":"application/json","Prefer":"resolution=ignore-duplicates,return=minimal"}});if(!r.ok)throw Error("Unavailable")}
+      else{const r=await upstream("/rest/v1/library_reading_lists?user_id=eq."+m.id+"&resource_id=eq."+body.resource_id,m.token,{method:"DELETE"});if(!r.ok)throw Error("Unavailable")}
+      return ok({saved:body.saved})
+    }
+    if(m.role!=="librarian")return error("Not authorized",403)
+    if(action==="resources"){
+      const body=z.object({resource,edit:z.boolean()}).parse(await req.json())
+      if(body.edit){const r=await upstream("/rest/v1/library_resources?id=eq."+body.resource.id,m.token,jsonBody(body.resource,"PATCH"));if(!r.ok)throw Error("Unavailable")}
+      else {const r=await upstream("/rest/v1/library_resources",m.token,jsonBody(body.resource));if(!r.ok)throw Error("Unavailable")}
+      return ok({saved:true})
+    }
+    if(action==="documents"){
+      const body=z.object({id:z.string().uuid(),status:z.enum(["in_review","approved","retired"])}).parse(await req.json())
+      const r=await upstream("/rest/v1/library_documents?id=eq."+body.id,m.token,jsonBody({status:body.status},"PATCH"));if(!r.ok)throw Error("Unavailable")
+      return ok({saved:true})
+    }
+    if(action==="upload"){
+      const form=await req.formData()
+      const title=z.string().min(1).max(240).parse(form.get("title"))
+      const rights_note=z.string().min(15).max(2000).parse(form.get("rights_note"))
+      if(form.get("attested")!=="yes")return error("Confirm documented upload rights")
+      const file=form.get("file")
+      if(!(file instanceof File)||file.type!=="application/pdf"||file.size>3145728||file.size<5)return error("Select a PDF of up to 3 MB")
+      if(await file.slice(0,5).text()!=="%PDF-")return error("Not a PDF")
+      const path=m.id+"/"+randomUUID()+".pdf"
+      const objectUrl="/storage/v1/object/library-private-pdfs/"+path
+      const saved=await upstream(objectUrl,m.token,{method:"POST",headers:{"Content-Type":"application/pdf","x-upsert":"false"},body:await file.arrayBuffer()})
+      if(!saved.ok)return error("Upload failed",503)
+      const meta=await upstream("/rest/v1/library_documents",m.token,jsonBody({title,rights_note,storage_path:path,owner_id:m.id,status:"in_review"}))
+      if(!meta.ok){await upstream("/storage/v1/object/library-private-pdfs",m.token,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({prefixes:[path]})}).catch(()=>{});return error("Could not save document record",503)}
+      return ok({uploaded:true})
+    }
+    return error("Not found",404)
+  }catch(e){return error(e instanceof z.ZodError?"Check required fields":"Library request failed",e instanceof z.ZodError?400:503)}
+}
