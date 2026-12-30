@@ -28,9 +28,9 @@ export type Resource = typeof resources[number]
 export const gradeBands = [
   {label:"K–5",level:"Elementary"},{label:"6–8",level:"Middle school"},{label:"9–12",level:"High school"},{label:"College prep",level:"College prep"},{label:"Workforce certification prep",level:"Workforce"}
 ]
-export function searchCatalog(query:string, level = "All levels", category = "All subjects", format = "All formats"){
+export function searchCatalog(query:string, level = "All levels", category = "All subjects", format = "All formats", collection: Resource[] = resources){
   const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  return resources.filter(r=>{
+  return collection.filter(r=>{
     const hay=[r.title,r.provider,r.description,r.category,r.format,...r.level].join(" ").toLowerCase()
     return (level==="All levels"||r.level.includes(level))&&(category==="All subjects"||r.category===category)&&(format==="All formats"||r.format===format)&&terms.every(t=>hay.includes(t))
   })
