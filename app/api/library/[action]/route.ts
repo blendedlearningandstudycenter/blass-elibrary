@@ -21,7 +21,12 @@ async function json(path:string,token?:string,init:RequestInit={}) {
   return r.json()
 }
 const jsonBody=(value:unknown,method="POST"):RequestInit=>({method,headers:{"Content-Type":"application/json","Prefer":"return=minimal"},body:JSON.stringify(value)})
-type Member={id:string;email:string;role:"learner"|"educator"|"librarian";token:string}
+type Factor={id:string;status:string;factor_type:string}
+type Member={id:string;email:string;role:"learner"|"educator"|"librarian";token:string;aal:string;factors:Factor[]}
+function sessionLevel(token:string){try{return JSON.parse(Buffer.from(token.split(".")[1],"base64url").toString("utf8")).aal==="aal2"?"aal2":"aal1"}catch{return "aal1"}}
+function memberView(m:Member){return {email:m.email,role:m.role,aal:m.aal,mfaRequired:m.factors.some(f=>f.factor_type==="totp"&&f.status==="verified")&&m.aal!=="aal2",factors:m.factors.filter(f=>f.factor_type==="totp").map(f=>({id:f.id,status:f.status}))}}
+function needsMfa(m:Member){return memberView(m).mfaRequired}
+function sessionCookie(m:Member,expires:number){const res=ok(memberView(m));res.cookies.set(cookieName,m.token,{httpOnly:true,secure:true,sameSite:"strict",path:"/",maxAge:Math.min(1800,expires||1800)});return res}
 async function member(token?:string):Promise<Member|null> {
   if(!token)return null
   try{
@@ -29,7 +34,7 @@ async function member(token?:string):Promise<Member|null> {
     if(!user?.id||!user?.email_confirmed_at)return null
     const roles=await json("/rest/v1/library_memberships?select=role,enabled&user_id=eq."+encodeURIComponent(user.id),token)
     if(roles.length!==1||!roles[0].enabled||!["learner","educator","librarian"].includes(roles[0].role))return null
-    return {id:user.id,email:user.email,role:roles[0].role,token}
+    return {id:user.id,email:user.email,role:roles[0].role,token,aal:sessionLevel(token),factors:Array.isArray(user.factors)?user.factors.filter((f:Factor)=>typeof f.id==="string"):[]}
   }catch{return null}
 }
 const slug=z.string().regex(/^[a-z0-9][a-z0-9_-]{0,79}$/)
@@ -43,7 +48,8 @@ export async function GET(req:NextRequest,{params}:Context) {
   const m=await member(req.cookies.get(cookieName)?.value)
   if(!m)return error("Sign in with an approved library account",401)
   try{
-    if(action==="session")return ok({email:m.email,role:m.role})
+    if(action==="session")return ok(memberView(m))
+    if(needsMfa(m))return error("Verify your authenticator code first",403)
     if(action==="resources")return ok({resources:await json("/rest/v1/library_resources?select="+fields+"&order=title.asc",m.token)})
     if(action==="saved")return ok({saved:await json("/rest/v1/library_reading_lists?select=resource_id&user_id=eq."+m.id,m.token)})
     if(action==="documents"&&m.role==="librarian")return ok({documents:await json("/rest/v1/library_documents?select="+documentFields+"&order=created_at.desc",m.token)})
@@ -70,9 +76,7 @@ export async function POST(req:NextRequest,{params}:Context){
       const session=await login.json()
       const m=await member(session.access_token)
       if(!m){if(session.access_token)await upstream("/auth/v1/logout",session.access_token,{method:"POST"}).catch(()=>{});return error("Unable to sign in. Check your approved account.",401)}
-      const res=ok({email:m.email,role:m.role})
-      res.cookies.set(cookieName,m.token,{httpOnly:true,secure:true,sameSite:"strict",path:"/",maxAge:Math.min(1800,Number(session.expires_in)||1800)})
-      return res
+      return sessionCookie(m,Number(session.expires_in))
     }
     if(action==="logout"){
       const token=req.cookies.get(cookieName)?.value
@@ -81,6 +85,32 @@ export async function POST(req:NextRequest,{params}:Context){
     }
     const m=await member(req.cookies.get(cookieName)?.value)
     if(!m)return error("Sign in with an approved library account",401)
+    if(action==="mfa-enroll"){
+      if(needsMfa(m))return error("Verify your existing authenticator first",403)
+      if(m.factors.some(f=>f.factor_type==="totp"))return error("An authenticator is already registered or awaiting verification",409)
+      const f=await json("/auth/v1/factors",m.token,jsonBody({factor_type:"totp",friendly_name:"BLSC Library",issuer:"BLSC Library"}))
+      if(!f?.id||!f?.totp?.qr_code||!f?.totp?.secret)return error("Authenticator setup unavailable",503)
+      return ok({id:f.id,qr:f.totp.qr_code,secret:f.totp.secret})
+    }
+    if(action==="mfa-cancel"){
+      const body=z.object({id:z.string().uuid()}).parse(await req.json())
+      if(!m.factors.some(f=>f.id===body.id&&f.status==="unverified"&&f.factor_type==="totp"))return error("Not authorized",403)
+      const r=await upstream("/auth/v1/factors/"+body.id,m.token,{method:"DELETE"})
+      if(!r.ok)return error("Unable to cancel setup",503)
+      return ok({cancelled:true})
+    }
+    if(action==="mfa-verify"){
+      const body=z.object({id:z.string().uuid(),code:z.string().regex(/^\d{6}$/)}).parse(await req.json())
+      if(!m.factors.some(f=>f.id===body.id&&f.factor_type==="totp"))return error("Not authorized",403)
+      const c=await json("/auth/v1/factors/"+body.id+"/challenge",m.token,jsonBody({}))
+      const r=await upstream("/auth/v1/factors/"+body.id+"/verify",m.token,jsonBody({challenge_id:c.id,code:body.code}))
+      if(!r.ok)return error("Authenticator code could not be verified",401)
+      const verified=await r.json()
+      const upgraded=await member(verified.access_token)
+      if(!upgraded||upgraded.id!==m.id||upgraded.aal!=="aal2")return error("Verification did not establish a strong session",503)
+      return sessionCookie(upgraded,Number(verified.expires_in))
+    }
+    if(needsMfa(m))return error("Verify your authenticator code first",403)
     if(action==="saved"){
       const body=z.object({resource_id:slug,saved:z.boolean()}).parse(await req.json())
       if(body.saved){const r=await upstream("/rest/v1/library_reading_lists?on_conflict=user_id,resource_id",m.token,{...jsonBody({user_id:m.id,resource_id:body.resource_id}),headers:{"Content-Type":"application/json","Prefer":"resolution=ignore-duplicates,return=minimal"}});if(!r.ok)throw Error("Unavailable")}
