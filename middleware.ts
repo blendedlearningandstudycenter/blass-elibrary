@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 // account roles, and secure auth have been independently verified.
 export function middleware(request: NextRequest) {
   if (request.nextUrl.pathname === '/api/catalog' && request.method === 'GET') return NextResponse.next()
-  if (/^\/api\/library\/(session|login|logout|resources|saved|documents|upload|download)$/.test(request.nextUrl.pathname)) return NextResponse.next()
+  if (/^\/api\/library\/(session|login|logout|resources|saved|documents|upload|download|mfa-enroll|mfa-verify|mfa-cancel)$/.test(request.nextUrl.pathname)) return NextResponse.next()
   if (request.nextUrl.pathname.startsWith('/api/')) {
     return NextResponse.json({ error: 'Library account services are temporarily unavailable' }, { status: 503 })
   }
