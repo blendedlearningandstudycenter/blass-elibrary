@@ -85,6 +85,18 @@ export async function POST(req:NextRequest,{params}:Context){
   if(req.headers.get("origin")!==req.nextUrl.origin)return error("Invalid request origin",403)
   if(process.env.LIBRARY_MEMBER_PORTAL!=="enabled")return error("Member pilot not open",503)
   try{
+    if(action==="activate"){
+      const body=z.object({token:z.string().min(50).max(8192),password:z.string().min(12).max(128)}).parse(await req.json())
+      const m=await member(body.token)
+      if(!m)return error("Invitation expired or account approval is not yet complete. Contact the library administrator.",401)
+      if(needsMfa(m))return error("Contact the library administrator for account recovery when an authenticator is registered.",403)
+      const r=await upstream("/auth/v1/user",m.token,jsonBody({password:body.password},"PUT"))
+      if(!r.ok)return error("Password could not be saved. Choose a strong password or request a new invitation.",400)
+      const logout=await upstream("/auth/v1/logout",m.token,{method:"POST"}).catch(()=>null)
+      const response=ok({activated:true})
+      response.cookies.set(cookieName,"",{httpOnly:true,secure:true,sameSite:"strict",path:"/",maxAge:0})
+      return response
+    }
     if(action==="login"){
       const body=z.object({email:z.string().email().max(254),password:z.string().min(1).max(256)}).parse(await req.json())
       const login=await upstream("/auth/v1/token?grant_type=password",undefined,jsonBody(body))
