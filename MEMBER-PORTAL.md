@@ -1,0 +1,11 @@
+# Member portal and licensed resource workflow
+Phase 2 of the BLSC Global Digital Library. Production catalogue remains public and anonymous. Set LIBRARY_MEMBER_PORTAL=enabled only in the controlled preview until authorized identity and role tests pass. Existing Firebase routes remain blocked.
+## Account lifecycle
+Use the Supabase dashboard to invite verified adults and establish their password through a supported secure flow. No public registration UI, no service-role key, no direct modification of auth.users. Disable unrestricted signup in Supabase Auth before pilot. Assign the corresponding verified auth user ID in library_memberships with the intended role and enabled=true; do not assign based on user-editable metadata. Never share credentials in chat. Learners require approved age/consent/privacy controls before access.
+Sessions are short-lived access tokens stored as HttpOnly/Secure/SameSite=Strict host cookies. Every member endpoint verifies token with Supabase Auth and rechecks current membership; mutations require same-origin request; RLS independently enforces authorization. Sign-out clears the cookie. Password setup and reset remain administrator-controlled. No refresh token stored. Test real administrator, educator and learner identities and session expiration before production activation.
+## Licensed files
+The private PDF bucket accepts up to 3 MB; only enabled librarians can upload/read. Rights documentation and attestation are required, initial status in_review, and approval does not give learners access. No sensitive learner records or unlicensed copies should be stored. Staff must inspect PDF safety and licensing before any distribution. No public URLs. Review storage orphaned objects after failed uploads.
+## Canvas
+Educator planner uses the live catalogue and copies or downloads plain text assignments. No live Canvas API calls, access credentials, or modifications are made. Confirm the actual Canvas institution URL, authorized integration scopes, a test course, and an authorized educator before implementing real synchronization.
+## Deployment
+Keep pilot gate disabled in production until actual role-based tests are complete. Public catalogue and resource alignment metadata can deploy independently. No legacy Firebase data recovered.
