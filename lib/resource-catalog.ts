@@ -24,7 +24,7 @@ export const levels=["All levels","Elementary","Middle school","High school","Co
 export const categories=["All subjects",...Array.from(new Set(resources.map(r=>r.category)))]
 
 export const formats = ["All formats", ...Array.from(new Set(resources.map(r=>r.format)))]
-export type Resource = typeof resources[number]
+export type Resource = (typeof resources[number]) & { language?: string; curriculum_note?: string; accessibility_note?: string; rights_note?: string }
 export const gradeBands = [
   {label:"K–5",level:"Elementary"},{label:"6–8",level:"Middle school"},{label:"9–12",level:"High school"},{label:"College prep",level:"College prep"},{label:"Workforce certification prep",level:"Workforce"}
 ]
