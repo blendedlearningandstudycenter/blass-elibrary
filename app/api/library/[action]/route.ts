@@ -58,6 +58,15 @@ export async function GET(req:NextRequest,{params}:Context) {
   try{
     if(action==="session")return ok(memberView(m))
     if(needsMfa(m))return error("Verify your authenticator code first",403)
+    if(action==="pilot-analytics"||action==="classroom-config"){
+      if(m.aal!=="aal2"||m.role==="learner")return error("Approved educator and verified authenticator required",403)
+      if(action==="classroom-config"){
+        const id=process.env.GOOGLE_CLASSROOM_CLIENT_ID||""
+        return ok({clientId:/^[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(id)?id:""})
+      }
+      const r=await json("/rest/v1/rpc/library_pilot_analytics",m.token,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      return ok(r)
+    }
     if(action==="workspace"){
       if(m.aal!=="aal2")return error("Verify your authenticator to open the secure cloud workspace",403)
       const [items,goals]=await Promise.all([
@@ -205,3 +214,4 @@ export async function POST(req:NextRequest,{params}:Context){
     return error("Not found",404)
   }catch(e){return error(e instanceof z.ZodError?"Check required fields":"Library request failed",e instanceof z.ZodError?400:503)}
 }
+
