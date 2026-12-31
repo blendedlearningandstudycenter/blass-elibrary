@@ -1,12 +1,13 @@
 "use client"
 import {useEffect,useState,type FormEvent} from "react"
 import {classroomShareUrl,resourceBundleUrl} from "@/lib/classroom-share"
+import ClassroomCoursework from "@/components/classroom-coursework"
 import Link from "next/link"
 type Kind="reading"|"research"|"assignment"|"acquisition"
 type Item={id:string;kind:Kind;title:string;source:string;body:string;minutes:number;status:string;created_at:string}
 type Resource={id:string;title:string;url:string;status:string}
 type Mode="learning"|"teaching"|"acquisitions"
-type Member={role:"learner"|"educator"|"librarian";aal:string}
+type Member={email:string;role:"learner"|"educator"|"librarian";aal:string}
 const input="block w-full rounded-lg border border-[#c8d5bf] bg-white px-3 py-2 mt-1"
 const primary="rounded-lg bg-[#405523] px-4 py-2 font-semibold text-white disabled:opacity-50"
 const secondary="rounded-lg border border-[#c8d5bf] bg-white px-3 py-2 text-sm font-semibold disabled:opacity-50"
@@ -46,6 +47,7 @@ export default function Workspaces({mode,member,resources}:{mode:Mode;member:Mem
  <article className="bg-white rounded-xl border p-4"><h3 className="font-semibold">7-day reading goal</h3><p className="text-3xl font-bold text-[#405523] mt-2">{reading} / {goal}</p><progress className="w-full accent-[#627e36]" value={Math.min(reading,goal)} max={goal}/><form className="mt-2 flex gap-2 items-end" onSubmit={e=>{e.preventDefault();run(async()=>{await workspace({operation:"goal",weekly_sessions:goalInput});await reload()},"Weekly goal saved.")}}><label className="text-sm">Sessions<input className={input} type="number" min={1} max={20} value={goalInput} onChange={e=>setGoalInput(Number(e.target.value))} required/></label><button className={secondary} disabled={busy}>Save goal</button></form></article>
  <article className="bg-white rounded-xl border p-4"><h3 className="font-semibold">Learning minutes</h3><p className="text-3xl font-bold text-[#006579] mt-2">{week.reduce((n,x)=>n+x.minutes,0)}</p><p className="text-sm mt-2">Past seven days</p></article>
  <article className="bg-white rounded-xl border p-4"><h3 className="font-semibold">Portfolio entries</h3><p className="text-3xl font-bold mt-2">{relevant.length}</p><button disabled={!relevant.length} className={secondary+" mt-3"} onClick={()=>download("BLSC-account-portfolio.txt",relevant.map(x=>[x.title,x.kind+" · "+x.minutes+" min · "+new Date(x.created_at).toLocaleDateString(),x.source,x.body].join("\n")).join("\n\n"))}>Export portfolio</button></article></div>}
+ {mode==="teaching"&&<ClassroomCoursework email={member.email} drafts={relevant.map(x=>({id:x.id,title:x.title,source:x.source,body:x.body,resourceIds:draftResourceIds(x,resources)}))}/>}
  <div className="grid lg:grid-cols-[1fr_1.2fr] gap-5">
  <form className="bg-white rounded-xl border p-5 space-y-3 self-start" onSubmit={submit}>
  <h3 className="text-xl font-bold">{mode==="learning"?"Record a session":mode==="teaching"?"Create an assignment draft":"Add a proposed title or provider"}</h3>
@@ -71,4 +73,5 @@ export default function Workspaces({mode,member,resources}:{mode:Mode;member:Mem
  </div></div></>}
  </section>
 }
+
 
