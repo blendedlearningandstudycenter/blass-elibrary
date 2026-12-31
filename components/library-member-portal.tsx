@@ -1,5 +1,6 @@
 "use client"
 import {classroomShareUrl} from "@/lib/classroom-share"
+import PilotAnalytics from "@/components/library-pilot-analytics"
 import Workspaces from "@/components/library-workspaces"
 import {useEffect,useState,type FormEvent} from "react"
 import {BookOpen,Bookmark,LibraryBig,ShieldCheck,FileText,LogOut,Search,Plus} from "lucide-react"
@@ -44,7 +45,8 @@ export default function MemberPortal(){
 {setup&&<div><p className="text-sm">Scan this code using your authenticator app, or manually enter the setup key. Keep it private.</p>{setup.qr.startsWith("data:image/svg+xml")||setup.qr.startsWith("data:image/png")?<img className="mt-3 w-44 h-44" src={setup.qr} alt="Authenticator enrollment QR code"/>:setup.qr.startsWith("<svg")?<img className="mt-3 w-44 h-44" src={"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(setup.qr)} alt="Authenticator enrollment QR code"/>:null}<p className="mt-2 font-mono break-all text-sm">{setup.secret}</p></div>}
 {(setup||member.mfaRequired||member.factors?.some(f=>f.status==="unverified"))&&<form className="flex flex-wrap gap-2 items-end" onSubmit={e=>{e.preventDefault();const f=e.currentTarget,d=new FormData(f);const id=setup?.id||member.factors.find(x=>x.status==="verified")?.id||member.factors.find(x=>x.status==="unverified")?.id;if(!id)return;run(async()=>{const m=await call("mfa-verify",{id,code:String(d.get("code"))});f.reset();setSetup(null);setMember(m);await refresh(m);setMessage("Authenticator verified.")})}}><label className="text-sm">Six-digit code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required className={input}/></label><button className={button} disabled={busy}>Verify code</button></form>}
 {(setup||member.factors?.some(f=>f.status==="unverified"))&&!member.mfaRequired&&<button className={secondary} disabled={busy} onClick={()=>run(async()=>{const id=setup?.id||member.factors.find(f=>f.status==="unverified")?.id;if(id)await call("mfa-cancel",{id});setSetup(null);setMember(await call("session"))})}>Cancel incomplete setup</button>}
-</div>}</section>{!member.mfaRequired&&<><nav aria-label="Portal sections" className="flex flex-wrap gap-2 border-b pb-4 mb-5">{[{id:"collection",label:"Collection"},{id:"saved",label:"My bookshelf ("+saved.length+")"},{id:"learning",label:"My secure learning"},...(member.role!=="learner"?[{id:"teaching",label:"Educator workspace"}]:[]),...(member.role==="librarian"?[{id:"acquisitions",label:"Acquisitions"},{id:"staff",label:"Librarian dashboard"},{id:"documents",label:"Private document review"}]:[])].map(t=><button key={t.id} onClick={()=>{setTab(t.id);setEditor(false);setSearch("")}} className={tab===t.id?button:secondary}>{t.label}</button>)}</nav>
+</div>}</section>{!member.mfaRequired&&<><nav aria-label="Portal sections" className="flex flex-wrap gap-2 border-b pb-4 mb-5">{[{id:"collection",label:"Collection"},{id:"saved",label:"My bookshelf ("+saved.length+")"},{id:"learning",label:"My secure learning"},...(member.role!=="learner"?[{id:"teaching",label:"Educator workspace"},{id:"pilot-analytics",label:"Pilot analytics"}]:[]),...(member.role==="librarian"?[{id:"acquisitions",label:"Acquisitions"},{id:"staff",label:"Librarian dashboard"},{id:"documents",label:"Private document review"}]:[])].map(t=><button key={t.id} onClick={()=>{setTab(t.id);setEditor(false);setSearch("")}} className={tab===t.id?button:secondary}>{t.label}</button>)}</nav>
+ {tab==="pilot-analytics"&&member.role!=="learner"&&<PilotAnalytics aal={member.aal}/>}
  {(tab==="learning"||tab==="teaching"||tab==="acquisitions")&&<Workspaces key={tab} mode={tab} member={member} resources={resources}/>}
  {["collection","saved","staff"].includes(tab)&&<section>
  {tab==="saved"&&<div className="rounded-xl bg-white border p-5 mb-4"><h2 className="font-bold text-xl">My digital bookshelf</h2><p className="text-sm mt-1">Saved provider links follow your approved member account. Open a title to read on the provider site; saving is not a license or a loan.</p><button className={secondary+" mt-3"} onClick={()=>setTab("learning")}>Record reading progress</button></div>}
@@ -56,4 +58,5 @@ export default function MemberPortal(){
  </>}</>}
  </div></main>
 }
+
 
