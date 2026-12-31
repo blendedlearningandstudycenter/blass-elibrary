@@ -58,6 +58,12 @@ export async function GET(req:NextRequest,{params}:Context) {
   try{
     if(action==="session")return ok(memberView(m))
     if(needsMfa(m))return error("Verify your authenticator code first",403)
+    if(action==="governance-status"){
+      if(m.role!=="librarian"||m.aal!=="aal2")return error("Librarian and verified authenticator required",403)
+      const r=await json("/rest/v1/rpc/library_governance_status",m.token,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      if(r.status!=="available")return error("Governance status unavailable",403)
+      return ok(r)
+    }
     if(action==="pilot-analytics"||action==="classroom-config"){
       if(m.aal!=="aal2"||m.role==="learner")return error("Approved educator and verified authenticator required",403)
       if(action==="classroom-config"){
