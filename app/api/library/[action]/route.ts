@@ -21,10 +21,27 @@ async function json(path:string,token?:string,init:RequestInit={}) {
   return r.json()
 }
 const jsonBody=(value:unknown,method="POST"):RequestInit=>({method,headers:{"Content-Type":"application/json","Prefer":"return=minimal"},body:JSON.stringify(value)})
-type Factor={id:string;status:string;factor_type:string}
+type Factor={id:string;status:string;factor_type:string;friendly_name?:string}
 type Member={id:string;email:string;role:"learner"|"educator"|"librarian";token:string;aal:string;factors:Factor[]}
 function sessionLevel(token:string){try{return JSON.parse(Buffer.from(token.split(".")[1],"base64url").toString("utf8")).aal==="aal2"?"aal2":"aal1"}catch{return "aal1"}}
-function memberView(m:Member){return {email:m.email,role:m.role,aal:m.aal,mfaRequired:m.factors.some(f=>f.factor_type==="totp"&&f.status==="verified")&&m.aal!=="aal2",factors:m.factors.filter(f=>f.factor_type==="totp").map(f=>({id:f.id,status:f.status}))}}
+function memberView(m:Member){return {email:m.email,role:m.role,aal:m.aal,mfaRequired:m.factors.some(f=>f.factor_type==="totp"&&f.status==="verified")&&m.aal!=="aal2",factors:m.factors.filter(f=>f.factor_type==="totp").map(f=>({id:f.id,status:f.status,name:f.friendly_name||"BLSC Library authenticator"}))}}
+
+// Auth REST returns SVG (the JS SDK may return a data URL). Encode it once,
+// using an image-only data URL; never interpolate the SVG into page markup.
+function enrollmentQr(value:unknown):string {
+  if(typeof value!=="string"||value.length>250000)return ""
+  let svg=value.trim().replace(/^\uFEFF/,"").trim()
+  const data=/^data:image\/(svg\+xml|png)(?:;[^,]*)?,([\s\S]*)$/i.exec(svg)
+  if(data){
+    const header=svg.slice(0,svg.indexOf(","))
+    if(data[1].toLowerCase()==="png")return /;base64$/i.test(header)&&/^[A-Za-z0-9+/=\s]+$/.test(data[2])?"data:image/png;base64,"+data[2].replace(/\s/g,""):""
+    try{svg=/;base64$/i.test(header)?Buffer.from(data[2],"base64").toString("utf8"):data[2].trim().startsWith("<")?data[2]:decodeURIComponent(data[2])}catch{return ""}
+  }else if(/^[A-Za-z0-9+/=\s]+$/.test(svg)){svg=Buffer.from(svg,"base64").toString("utf8")}
+  else if(svg.startsWith("%3C")||svg.startsWith("%3c")){try{svg=decodeURIComponent(svg)}catch{return ""}}
+  svg=svg.trim().replace(/^\uFEFF/,"").trim()
+  if(!/^(?:<\?xml[\s\S]*?\?>\s*)?<svg(?:\s|>)/i.test(svg))return ""
+  return "data:image/svg+xml;base64,"+Buffer.from(svg,"utf8").toString("base64")
+}
 function needsMfa(m:Member){return memberView(m).mfaRequired}
 function sessionCookie(m:Member,expires:number){const res=ok(memberView(m));res.cookies.set(cookieName,m.token,{httpOnly:true,secure:true,sameSite:"strict",path:"/",maxAge:Math.min(1800,expires||1800)});return res}
 async function member(token?:string):Promise<Member|null> {
@@ -130,12 +147,20 @@ export async function POST(req:NextRequest,{params}:Context){
     if(!m)return error("Sign in with an approved library account",401)
     if(action==="mfa-enroll"){
       if(needsMfa(m))return error("Verify your existing authenticator first",403)
-      if(m.factors.some(f=>f.factor_type==="totp"))return error("An authenticator is already registered or awaiting verification",409)
-      const f=await json("/auth/v1/factors",m.token,jsonBody({factor_type:"totp",friendly_name:"BLSC Library",issuer:"BLSC Library"}))
-      if(!f?.id||!f?.totp?.qr_code||!f?.totp?.secret)return error("Authenticator setup unavailable",503)
-      return ok({id:f.id,qr:f.totp.qr_code,secret:f.totp.secret})
+      const factors=m.factors.filter(f=>f.factor_type==="totp")
+      if(factors.some(f=>f.status==="unverified"))return error("Finish or cancel the incomplete setup first",409)
+      if(factors.length>=2)return error("Two authenticators are already registered",409)
+      if(factors.length&&m.aal!=="aal2")return error("Verify your existing authenticator first",403)
+      const name=factors.length?"BLSC Library backup":"BLSC Library primary"
+      const issuer=factors.length?"BLSC Library Backup":"BLSC Library"
+      const f=await json("/auth/v1/factors",m.token,jsonBody({factor_type:"totp",friendly_name:name,issuer}))
+      if(!f?.id||typeof f?.totp?.secret!=="string")return error("Authenticator setup unavailable",503)
+      const qr=enrollmentQr(f.totp.qr_code)
+      const uri=typeof f.totp.uri==="string"&&f.totp.uri.startsWith("otpauth://totp/")?f.totp.uri:"otpauth://totp/"+encodeURIComponent(issuer+":"+m.email)+"?secret="+encodeURIComponent(f.totp.secret)+"&issuer="+encodeURIComponent(issuer)
+      return ok({id:f.id,qr,secret:f.totp.secret,uri})
     }
     if(action==="mfa-cancel"){
+      if(needsMfa(m))return error("Verify your existing authenticator first",403)
       const body=z.object({id:z.string().uuid()}).parse(await req.json())
       if(!m.factors.some(f=>f.id===body.id&&f.status==="unverified"&&f.factor_type==="totp"))return error("Not authorized",403)
       const r=await upstream("/auth/v1/factors/"+body.id,m.token,{method:"DELETE"})
@@ -144,7 +169,8 @@ export async function POST(req:NextRequest,{params}:Context){
     }
     if(action==="mfa-verify"){
       const body=z.object({id:z.string().uuid(),code:z.string().regex(/^\d{6}$/)}).parse(await req.json())
-      if(!m.factors.some(f=>f.id===body.id&&f.factor_type==="totp"))return error("Not authorized",403)
+      const factor=m.factors.find(f=>f.id===body.id&&f.factor_type==="totp")
+      if(!factor||(needsMfa(m)&&factor.status!=="verified"))return error("Not authorized",403)
       const c=await json("/auth/v1/factors/"+body.id+"/challenge",m.token,jsonBody({}))
       const r=await upstream("/auth/v1/factors/"+body.id+"/verify",m.token,jsonBody({challenge_id:c.id,code:body.code}))
       if(!r.ok)return error("Authenticator code could not be verified",401)
