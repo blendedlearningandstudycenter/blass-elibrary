@@ -155,9 +155,13 @@ export async function POST(req:NextRequest,{params}:Context){
       const issuer=factors.length?"BLSC Library Backup":"BLSC Library"
       const f=await json("/auth/v1/factors",m.token,jsonBody({factor_type:"totp",friendly_name:name,issuer}))
       if(!f?.id||typeof f?.totp?.secret!=="string")return error("Authenticator setup unavailable",503)
-      const qr=enrollmentQr(f.totp.qr_code)
-      const uri=typeof f.totp.uri==="string"&&f.totp.uri.startsWith("otpauth://totp/")?f.totp.uri:"otpauth://totp/"+encodeURIComponent(issuer+":"+m.email)+"?secret="+encodeURIComponent(f.totp.secret)+"&issuer="+encodeURIComponent(issuer)
-      return ok({id:f.id,qr,secret:f.totp.secret,uri})
+      // Use the authoritative enrollment secret, not a separately formatted upstream URI.
+      // A unique account label prevents authenticator apps from reusing an older enrollment.
+      const secret=f.totp.secret.trim().toUpperCase().replace(/\s+/g,"").replace(/=+$/,"")
+      if(!/^[A-Z2-7]{16,128}$/.test(secret))return error("Authenticator enrollment key unavailable. Cancel incomplete setup and try again.",503)
+      const label=m.email+" ("+f.id.slice(-6)+")"
+      const uri="otpauth://totp/"+encodeURIComponent(issuer)+":"+encodeURIComponent(label)+"?"+new URLSearchParams({secret,issuer,algorithm:"SHA1",digits:"6",period:"30"}).toString()
+      return ok({id:f.id,secret,uri,label})
     }
     if(action==="mfa-cancel"){
       if(needsMfa(m))return error("Verify your existing authenticator first",403)
@@ -173,10 +177,15 @@ export async function POST(req:NextRequest,{params}:Context){
       if(!factor||(needsMfa(m)&&factor.status!=="verified"))return error("Not authorized",403)
       const c=await json("/auth/v1/factors/"+body.id+"/challenge",m.token,jsonBody({}))
       const r=await upstream("/auth/v1/factors/"+body.id+"/verify",m.token,jsonBody({challenge_id:c.id,code:body.code}))
-      if(!r.ok)return error("Authenticator code could not be verified",401)
+      if(!r.ok){
+        const failure=await r.json().catch(()=>null)
+        if(r.status===429)return error("Too many attempts. Wait a minute before trying again.",429)
+        if(failure?.error_code==="mfa_verification_failed"||r.status===422||r.status===401)return error("Code not accepted. Use the newest code from the matching BLSC Library entry, and check that your device has automatic date and time enabled.",422)
+        return error("Verification service unavailable. Please try again.",503)
+      }
       const verified=await r.json()
       const upgraded=await member(verified.access_token)
-      if(!upgraded||upgraded.id!==m.id||upgraded.aal!=="aal2")return error("Verification did not establish a strong session",503)
+      if(!upgraded||upgraded.id!==m.id||upgraded.aal!=="aal2")return error("The code was accepted, but your secure session could not be refreshed. Sign out and sign back in with your authenticator.",503)
       return sessionCookie(upgraded,Number(verified.expires_in))
     }
     if(needsMfa(m))return error("Verify your authenticator code first",403)
